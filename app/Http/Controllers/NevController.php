@@ -2,30 +2,31 @@
 
 namespace App\Http\Controllers;
 
-use App\Services\MagyarnevekApi;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Http;
 use RuntimeException;
 use Throwable;
 
 class NevController extends Controller
 {
-    // A listázásnál engedélyezett API-szűrők.
     private const LISTA_SZUROK = [
         'firstLetter', 'sex', 'certificate', 'group',
         'search', 'searchIn', 'limit', 'fields',
     ];
 
-    // Az összetett keresés valamennyi dokumentált szűrője.
     private const KERESES_SZUROK = [
-        'q', 'sex', 'certificate', 'group', 'nameStart', 'nameEnd',
-        'descContains', 'vhLow', 'vhMixed', 'vhHigh',
+        'q', 'sex', 'certificate', 'group',
+        'nameStart', 'nameEnd', 'descContains',
+        'vhLow', 'vhMixed', 'vhHigh',
         'containVowels', 'containVowelsOnly',
         'containConsonants', 'containConsonantsOnly',
-        'syllableMin', 'syllableMax', 'namedayFrom', 'namedayTo',
+        'syllableMin', 'syllableMax',
+        'namedayFrom', 'namedayTo',
         'limit', 'fields',
     ];
 
-    public function index(Request $request, MagyarnevekApi $api)
+    // Nevek listazasa
+    public function index(Request $request)
     {
         $request->validate([
             'firstLetter' => 'nullable|string|max:2',
@@ -39,52 +40,80 @@ class NevController extends Controller
             'page' => 'nullable|integer|min:1|max:1000',
         ]);
 
-        $szurok = $this->szurok($request, self::LISTA_SZUROK);
+        $szurok = $this->szurok(
+            $request, self::LISTA_SZUROK
+        );
+
         $szurok['limit'] = $szurok['limit'] ?? '20';
         $szurok['fields'] = $szurok['fields'] ?? '*';
 
-        $lista = $this->lapozhatoLista($request, $api, 'names', $szurok);
+        $lista = $this->lapozhatoLista(
+            $request, 'names', $szurok
+        );
 
         return view('names.index', array_merge($lista, [
             'szurok' => $szurok,
         ]));
     }
 
-    public function reszletek(string $name, MagyarnevekApi $api)
+    // Egy nev reszletes adatainak megjelenitese
+    public function reszletek(string $name)
     {
-        // A részletek három különböző API-végpontról érkeznek.
         $nev = null;
         $nevnapok = null;
         $nevalakok = null;
         $hibak = [];
 
+        $kodoltNev = rawurlencode($name);
+
         try {
-            $nev = $api->nev($name);
+            $response = Http::api()
+                ->get('/names/' . $kodoltNev, [
+                    'fields' => '*',
+                ]);
+
+            $nev = $this->getAdatok($response);
+
         } catch (Throwable $hiba) {
             $hibak['nev'] = $this->hibaUzenet($hiba);
         }
 
-        // Ha a fő végpont 404-et ad, a másik kettőre nincs szükség.
         if ($nev !== null) {
+
             try {
-                $nevnapok = $api->nevnapok($name);
+                $response = Http::api()
+                    ->get('/namedays/' . $kodoltNev);
+
+                $nevnapok = $this->getAdatok($response);
+
             } catch (Throwable $hiba) {
-                $hibak['nevnapok'] = $this->hibaUzenet($hiba);
+                $hibak['nevnapok'] =
+                    $this->hibaUzenet($hiba);
             }
 
             try {
-                $nevalakok = $api->nevalakok($name);
+                $response = Http::api()
+                    ->get('/name-forms/' . $kodoltNev);
+
+                $nevalakok = $this->getAdatok($response);
+
             } catch (Throwable $hiba) {
-                $hibak['nevalakok'] = $this->hibaUzenet($hiba);
+                $hibak['nevalakok'] =
+                    $this->hibaUzenet($hiba);
             }
         }
 
-        return response()->view('names.detail', compact(
-            'name', 'nev', 'nevnapok', 'nevalakok', 'hibak'
-        ), $nev === null ? 404 : 200);
+        return response()->view('names.detail', [
+            'name' => $name,
+            'nev' => $nev,
+            'nevnapok' => $nevnapok,
+            'nevalakok' => $nevalakok,
+            'hibak' => $hibak,
+        ], $nev === null ? 404 : 200);
     }
 
-    public function kereses(Request $request, MagyarnevekApi $api)
+    // Osszetett kereses
+    public function kereses(Request $request)
     {
         $request->validate([
             'q' => 'nullable|string|max:100',
@@ -103,23 +132,39 @@ class NevController extends Controller
             'containConsonantsOnly' => 'nullable|in:true',
             'syllableMin' => 'nullable|integer|min:1|max:50',
             'syllableMax' => 'nullable|integer|min:1|max:50',
-            'namedayFrom' => ['nullable', 'regex:/^\d{1,2}-\d{1,2}$/'],
-            'namedayTo' => ['nullable', 'regex:/^\d{1,2}-\d{1,2}$/'],
+            'namedayFrom' => [
+                'nullable', 'regex:/^\d{1,2}-\d{1,2}$/'
+            ],
+            'namedayTo' => [
+                'nullable', 'regex:/^\d{1,2}-\d{1,2}$/'
+            ],
             'limit' => 'nullable|integer|between:1,20',
             'fields' => 'nullable|string|max:200',
             'page' => 'nullable|integer|min:1|max:1000',
         ]);
 
-        $szurok = $this->szurok($request, self::KERESES_SZUROK);
-        $vanKereses = count(array_diff(array_keys($szurok), ['limit', 'fields'])) > 0;
+        $szurok = $this->szurok(
+            $request, self::KERESES_SZUROK
+        );
+
+        $vanKereses = count(array_diff(
+            array_keys($szurok), ['limit', 'fields']
+        )) > 0;
+
         $szurok['limit'] = $szurok['limit'] ?? '20';
         $szurok['fields'] = $szurok['fields'] ?? '*';
 
-        $lista = ['elemek' => null, 'oldal' => 1, 'vanKovetkezo' => false, 'hiba' => null];
+        $lista = [
+            'elemek' => null,
+            'oldal' => 1,
+            'vanKovetkezo' => false,
+            'hiba' => null,
+        ];
 
-        // Az API-nak minimum egy valódi szűrő kell a /search végpontnál.
         if ($vanKereses) {
-            $lista = $this->lapozhatoLista($request, $api, 'search', $szurok);
+            $lista = $this->lapozhatoLista(
+                $request, 'search', $szurok
+            );
         }
 
         return view('names.search', array_merge($lista, [
@@ -128,7 +173,8 @@ class NevController extends Controller
         ]));
     }
 
-    public function statisztika(Request $request, MagyarnevekApi $api)
+    // Statisztika
+    public function statisztika(Request $request)
     {
         $request->validate([
             'name' => 'nullable|string|max:200',
@@ -138,30 +184,51 @@ class NevController extends Controller
             'limit' => 'nullable|integer|between:1,20',
         ]);
 
-        $szurok = $this->szurok($request, ['name', 'year', 'compare', 'sex', 'limit']);
-        $vanKereses = count(array_diff(array_keys($szurok), ['limit'])) > 0;
+        $szurok = $this->szurok($request, [
+            'name', 'year', 'compare', 'sex', 'limit'
+        ]);
+
+        $vanKereses = count(array_diff(
+            array_keys($szurok), ['limit']
+        )) > 0;
+
         $szurok['limit'] = $szurok['limit'] ?? '20';
+
         $adatok = null;
         $hiba = null;
 
         if ($vanKereses) {
+
             try {
-                $valasz = $api->statisztika($szurok);
+                $response = Http::api()
+                    ->get('/stats', $szurok);
+
+                $valasz = $this->getAdatok($response);
+
                 $adatok = $valasz['data'] ?? [];
+
             } catch (Throwable $kivetel) {
                 $hiba = $this->hibaUzenet($kivetel);
             }
         }
 
-        return view('names.stats', compact('szurok', 'vanKereses', 'adatok', 'hiba'));
+        return view('names.stats', [
+            'szurok' => $szurok,
+            'vanKereses' => $vanKereses,
+            'adatok' => $adatok,
+            'hiba' => $hiba,
+        ]);
     }
 
-    /** Csak a ténylegesen megadott szűrőket küldjük tovább az API-nak. */
-    private function szurok(Request $request, array $engedelyezett): array
+    // Szurok osszegyujtese
+    private function szurok(
+        Request $request, array $engedelyezett
+    ): array
     {
         $eredmeny = [];
 
         foreach ($engedelyezett as $mezo) {
+
             $ertek = $request->query($mezo);
 
             if (is_string($ertek) && trim($ertek) !== '') {
@@ -172,23 +239,25 @@ class NevController extends Controller
         return $eredmeny;
     }
 
-    /**
-     * A magyarnevek.hu nem oldalszámot, hanem pageToken-t használ.
-     * A tokeneket a Laravel munkamenetében tároljuk, így van Előző/Következő gomb.
-     */
-    private function lapozhatoLista(Request $request, MagyarnevekApi $api, string $tipus, array $szurok): array
+    // Lapozhato lista lekerese
+    private function lapozhatoLista(
+        Request $request, string $tipus, array $szurok
+    ): array
     {
         $oldal = (int) $request->query('page', 1);
-        $kulcs = 'magyarnevek_lap_' . hash('sha256', json_encode([$tipus, $szurok]));
+
+        $kulcs = 'magyarnevek_lap_' . hash(
+            'sha256', json_encode([$tipus, $szurok])
+        );
+
         $tokenek = session($kulcs, [1 => null]);
 
-        // Ha valaki direkt egy olyan oldal URL-jét nyitja meg,
-        // amelynek a tokenje még nincs a munkamenetében, az első oldalra jut.
         if ($oldal > 1 && !isset($tokenek[$oldal])) {
             return [
-                'elemek' => [], 'oldal' => 1,
+                'elemek' => [],
+                'oldal' => 1,
                 'vanKovetkezo' => false,
-                'hiba' => 'Ez az oldal még nincs betöltve. Kérlek, lapozz az első oldalról!',
+                'hiba' => 'Ez az oldal még nincs betöltve.',
             ];
         }
 
@@ -197,12 +266,18 @@ class NevController extends Controller
         }
 
         try {
-            $valasz = $tipus === 'search'
-                ? $api->kereses($szurok)
-                : $api->nevek($szurok);
 
-            $kovetkezoToken = $valasz['nextPageToken'] ?? null;
-            $vanKovetkezo = is_string($kovetkezoToken) && $kovetkezoToken !== '';
+            $response = Http::api()
+                ->get('/' . $tipus, $szurok);
+
+            $valasz = $this->getAdatok($response);
+
+            $kovetkezoToken =
+                $valasz['nextPageToken'] ?? null;
+
+            $vanKovetkezo =
+                is_string($kovetkezoToken)
+                && $kovetkezoToken !== '';
 
             if ($vanKovetkezo) {
                 $tokenek[$oldal + 1] = $kovetkezoToken;
@@ -218,19 +293,72 @@ class NevController extends Controller
                 'vanKovetkezo' => $vanKovetkezo,
                 'hiba' => null,
             ];
+
         } catch (Throwable $hiba) {
+
             return [
-                'elemek' => [], 'oldal' => $oldal,
+                'elemek' => [],
+                'oldal' => $oldal,
                 'vanKovetkezo' => false,
                 'hiba' => $this->hibaUzenet($hiba),
             ];
         }
     }
 
+    // JSON valasz feldolgozasa
+    private function getAdatok($response): array
+    {
+        if (!$response->successful()) {
+
+            $kod = $response->status();
+
+            if ($kod == 404) {
+                throw new RuntimeException(
+                    'A kért név vagy adat nem található.'
+                );
+            }
+
+            if ($kod == 401) {
+                throw new RuntimeException(
+                    'Hibás API azonosító vagy kulcs.'
+                );
+            }
+
+            if ($kod == 403) {
+                throw new RuntimeException(
+                    'Az API hozzáférés megtagadva.'
+                );
+            }
+
+            if ($kod == 429) {
+                throw new RuntimeException(
+                    'Túl sok API-kérés.'
+                );
+            }
+
+            throw new RuntimeException(
+                'API hiba történt. HTTP-kód: ' . $kod
+            );
+        }
+
+        $adatok = $response->json();
+
+        if (!is_array($adatok)) {
+            throw new RuntimeException(
+                'Az API nem érvényes JSON adatot adott vissza.'
+            );
+        }
+
+        return $adatok;
+    }
+
+    // Hibauzenet kezelese
     private function hibaUzenet(Throwable $hiba): string
     {
-        return $hiba instanceof RuntimeException
-            ? $hiba->getMessage()
-            : 'Nem sikerült kapcsolódni az API-hoz. Ellenőrizd az internetkapcsolatot és a beállításokat.';
+        if ($hiba instanceof RuntimeException) {
+            return $hiba->getMessage();
+        }
+
+        return 'Nem sikerült kapcsolódni az API-hoz.';
     }
 }

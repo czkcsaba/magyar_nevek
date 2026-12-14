@@ -11,13 +11,13 @@ class NevKliensTest extends TestCase
     {
         parent::setUp();
 
-        // Teszt során nem használunk valódi API-kulcsot.
         config([
-            'magyarnevek.client_id' => 'teszt-azonosito',
-            'magyarnevek.api_key' => 'teszt-kulcs',
-            'magyarnevek.origin' => null,
+            'services.api.base_uri' => 'https://magyarnevek.hu/api/v1',
+            'services.api.client_id' => 'teszt-azonosito',
+            'services.api.api_key' => 'teszt-kulcs',
+            'services.api.origin' => null,
         ]);
-    }
+    }   
 
     public function test_nevlista_megjelenik_es_elkuldi_a_szuroket(): void
     {
